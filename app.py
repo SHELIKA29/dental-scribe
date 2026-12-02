@@ -9,31 +9,29 @@ st.set_page_config(
 )
 st.title("🦷 Autonomous Clinical Dental & Inventory Translation Agent")
 st.markdown(
-    "*Voice-to-SOAP documentation with phonetic entity resolution & live CSV implant inventory lookup*"
+    "*Voice-to-SOAP documentation with phonetic entity resolution & live implant inventory lookup*"
 )
 
-# 2. Initialize OpenAI Client securely from Streamlit Secrets
+# 2. Initialize OpenAI Client securely
 client = OpenAI(api_key=st.secrets["API_KEY"])
-INVENTORY_PATH = "dental_inventory.csv"
+INVENTORY_PATH = os.path.join(
+    os.path.dirname(__file__), "dental_inventory.csv"
+)
+
+# 3. Load Initial CSV into Session State (so live edits persist during your demo!)
+if "inventory_df" not in st.session_state:
+    if os.path.exists(INVENTORY_PATH):
+        st.session_state.inventory_df = pd.read_csv(INVENTORY_PATH)
+    else:
+        st.error(f"🚨 Could not locate file at: '{INVENTORY_PATH}'")
+        st.stop()
 
 
-# 3. Your Exact Deterministic Pandas Inventory Lookup Function
-def check_desktop_inventory(implant_name):
-    """Opens the CSV file and checks stock levels using native string mapping"""
-    if not os.path.exists(INVENTORY_PATH):
-        return (
-            "error",
-            f"🚨 Error: Could not locate file at: '{INVENTORY_PATH}'",
-        )
-
+# 4. Deterministic Inventory Lookup against the Live Editable Table
+def check_live_inventory(implant_name, live_df):
+    """Checks stock levels directly against the live on-screen inventory table"""
     try:
-        df = pd.read_csv(INVENTORY_PATH)
-        if len(df.columns) < 2:
-            return (
-                "error",
-                f"🚨 Error: CSV needs at least 2 columns. Headers found: {list(df.columns)}",
-            )
-
+        df = live_df.copy()
         item_column_name = df.columns[0]
         stock_column_name = df.columns[1]
 
@@ -73,29 +71,33 @@ def check_desktop_inventory(implant_name):
         return "error", f"Database Error: {str(e)}"
 
 
-# 4. Two-Column Product Dashboard Layout
+# 5. Two-Column Product Dashboard Layout
 col1, col2 = st.columns([1, 1])
 
 with col1:
     st.subheader("1. Chairside Dictation Input")
     st.caption(
-        "Speak naturally or type a test transcript (e.g., *'...check inventory for denshium four ten...'*)"
+        "Speak naturally or type a test transcript (e.g., *'...check inventory for denshium four point five ten...'*)"
     )
 
-    # Native Streamlit Microphone Recorder + Text Fallback for easy Loom testing
     audio_value = st.audio_input("🎙️ Record Chairside Dictation")
     text_override = st.text_area(
         "Or paste/type a raw transcript to test:",
-        height=120,
+        height=110,
         placeholder="Patient presents for #30 implant placement. Check inventory for denshium four point five ten...",
     )
 
     run_btn = st.button("Execute Agent Actions", type="primary")
 
-    # Show live inventory table in an expander so viewers can verify the database
-    with st.expander("📊 View Live Clinic Inventory Database (CSV)"):
-        if os.path.exists(INVENTORY_PATH):
-            st.dataframe(pd.read_csv(INVENTORY_PATH), use_container_width=True)
+    st.markdown("---")
+    st.markdown("### 📊 Live Clinic Inventory (Double-click any cell to edit)")
+    # Interactive Editable Table!
+    edited_df = st.data_editor(
+        st.session_state.inventory_df,
+        use_container_width=True,
+        num_rows="dynamic",
+        key="inventory_editor",
+    )
 
 with col2:
     st.subheader("2. Agent Execution & Database Output")
@@ -103,7 +105,7 @@ with col2:
     if run_btn:
         raw_text = ""
 
-        # STEP A: Audio Transcription via Whisper (if audio recorded) or Text Input
+        # STEP A: Audio Transcription via Whisper or Text Fallback
         if audio_value is not None:
             with st.spinner("Transcribing chairside audio via Whisper-1..."):
                 transcript_response = client.audio.transcriptions.create(
@@ -121,7 +123,7 @@ with col2:
 
         st.info(f"**Raw Transcript Captured:** *{raw_text}*")
 
-        # STEP B: Your Clinical Phonetic Translation & SOAP System Prompt
+        # STEP B: Clinical Phonetic Translation & SOAP System Prompt
         system_prompt = (
             "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n\n"
             "Your critical task is to listen to raw, dictated audio transcripts from a dentist and extract "
@@ -145,7 +147,7 @@ with col2:
 
         # STEP C: Generate Response via GPT-4o
         with st.spinner(
-            "Running phonetic normalization & querying inventory database..."
+            "Running phonetic normalization & querying live inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
@@ -161,19 +163,17 @@ with col2:
 
             ai_output = gpt_response.choices[0].message.content
 
-            # STEP D: Autonomous Decision/Action Loop
+            # STEP D: Autonomous Decision/Action Loop using the Live Edited Table
             if "INVENTORY_REQUEST:" in ai_output:
                 lines_list = ai_output.split("\n")
                 first_line = str(lines_list[0])
                 target_implant = (
                     first_line.replace("INVENTORY_REQUEST:", "").strip().lower()
                 )
-
-                # Clean up the SOAP note display so the raw tag isn't duplicated
                 clean_soap_note = "\n".join(lines_list[1:]).strip()
 
-                status, inventory_alert = check_desktop_inventory(
-                    target_implant
+                status, inventory_alert = check_live_inventory(
+                    target_implant, edited_df
                 )
 
                 st.markdown("### 📦 Database Action Status")
