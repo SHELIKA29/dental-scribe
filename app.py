@@ -11,7 +11,7 @@ st.set_page_config(
 )
 st.title("🦷 Autonomous Clinical Dental & Inventory Translation Agent")
 st.markdown(
-    "*Voice-to-Operative Note with phonetic entity resolution, live implant inventory deduction & automated surgical log*"
+    "*Continuous multi-stage chairside dictation with live inventory lookup, automatic deduction & surgical log*"
 )
 
 # 2. Initialize OpenAI Client securely
@@ -20,7 +20,7 @@ INVENTORY_PATH = os.path.join(
     os.path.dirname(__file__), "dental_inventory.csv"
 )
 
-# 3. Load Initial Inventory CSV & Initialize Surgical Log in Session State
+# 3. Initialize Session State Variables
 if "inventory_df" not in st.session_state:
     if os.path.exists(INVENTORY_PATH):
         st.session_state.inventory_df = pd.read_csv(INVENTORY_PATH)
@@ -46,9 +46,21 @@ if "surgical_log_df" not in st.session_state:
         ]
     )
 
-# Store latest run results in session state so they stay visible after st.rerun()
+# Active Case Memory (holds ongoing multi-stage dictation for the current patient)
+if "active_transcript" not in st.session_state:
+    st.session_state.active_transcript = ""
+
+if "active_row_index" not in st.session_state:
+    st.session_state.active_row_index = None
+
+if "stock_already_deducted" not in st.session_state:
+    st.session_state.stock_already_deducted = False
+
 if "latest_result" not in st.session_state:
     st.session_state.latest_result = None
+
+if "audio_key" not in st.session_state:
+    st.session_state.audio_key = 0
 
 
 # 4. Deterministic Inventory Lookup & Deduction against Session State Table
@@ -76,10 +88,18 @@ def process_live_inventory(implant_name, action_type):
 
             # ACTION 1: DEDUCT STOCK (Implant Placed)
             if action_type == "DEDUCT":
+                # Prevent double-deducting if you add a 3rd voice note (e.g., suturing) after placement
+                if st.session_state.stock_already_deducted:
+                    return (
+                        "success",
+                        f"✅ STOCK ALREADY DEDUCTED FOR THIS CASE: **{implant_name.title()} ({size_specs}) — {current_stock} fixtures remaining**",
+                    )
+
                 if current_stock > 0:
                     new_stock = current_stock - 1
                     st.session_state.inventory_df.at[idx, stock_col] = new_stock
-                    
+                    st.session_state.stock_already_deducted = True
+
                     if new_stock == 0:
                         return (
                             "warning",
@@ -121,23 +141,43 @@ def process_live_inventory(implant_name, action_type):
 col1, col2 = st.columns([1, 1])
 
 with col1:
-    st.subheader("1. Chairside Dictation Input")
+    header_col1, header_col2 = st.columns([2, 1])
+    with header_col1:
+        st.subheader("1. Chairside Dictation Input")
+    with header_col2:
+        # Button to finish current surgery and reset memory for the next patient
+        if st.button("🆕 Start Next Patient", use_container_width=True):
+            st.session_state.active_transcript = ""
+            st.session_state.active_row_index = None
+            st.session_state.stock_already_deducted = False
+            st.session_state.latest_result = None
+            st.session_state.audio_key += 1
+            st.rerun()
+
     st.caption(
-        "Say *'check inventory for...'* to verify stock, or *'placed...'* to automatically deduct 1 fixture."
+        "Pause anytime to check inventory, then record again to **append** placement, grafting, and suturing to the same case."
     )
 
-    audio_value = st.audio_input("🎙️ Record Chairside Dictation")
+    # Dynamic key resets the audio widget cleanly after each snippet is added
+    audio_value = st.audio_input(
+        "🎙️ Record Snippet (Adds to current case)",
+        key=f"audio_recorder_{st.session_state.audio_key}",
+    )
     text_override = st.text_area(
-        "Or paste/type a raw transcript to test:",
-        height=110,
-        placeholder="Case 3, site 11 immediate implant. Gave standard local. Atraumatic extraction with luxators, flapless. Last drill 4.5 to 13 mm. Placed denshium four point five ten at 35 Ncm.",
+        "Or type/paste next dictation snippet:",
+        height=95,
+        placeholder="Step 1: 'Site 11 immediate implant, standard local, flapless, drilled 4.5 to 13. Check inventory for denshium four five ten.'\nStep 2: 'Placed the Dentium 4.5 by 10 at 35 Ncm, sutured with 4-0 Vicryl, review 1 week.'",
     )
 
-    run_btn = st.button("Execute Agent Actions", type="primary")
+    run_btn = st.button("➕ Add to Current Case & Execute", type="primary")
+
+    # Show the running combined transcript for the active surgery
+    if st.session_state.active_transcript:
+        st.markdown("#### 📝 Active Surgery Running Transcript:")
+        st.warning(st.session_state.active_transcript)
 
     st.markdown("---")
     st.markdown("### 📊 Live Clinic Inventory (Auto-updates on placement)")
-    # Sync manual edits back to session_state
     edited_df = st.data_editor(
         st.session_state.inventory_df,
         use_container_width=True,
@@ -150,27 +190,36 @@ with col2:
     st.subheader("2. Agent Execution & Database Output")
 
     if run_btn:
-        raw_text = ""
+        new_snippet = ""
 
         # STEP A: Audio Transcription via Whisper or Text Fallback
         if audio_value is not None:
-            with st.spinner("Transcribing chairside audio via Whisper-1..."):
+            with st.spinner("Transcribing chairside snippet via Whisper-1..."):
                 transcript_response = client.audio.transcriptions.create(
                     model="whisper-1",
                     file=("dictation.wav", audio_value.getvalue()),
                 )
-                raw_text = transcript_response.text
+                new_snippet = transcript_response.text
         elif text_override.strip():
-            raw_text = text_override.strip()
+            new_snippet = text_override.strip()
         else:
             st.warning(
-                "Please record audio or enter a test transcript on the left first."
+                "Please record a voice snippet or enter text on the left first."
             )
             st.stop()
 
+        # APPEND the new snippet to the ongoing case transcript!
+        if st.session_state.active_transcript:
+            st.session_state.active_transcript += f" {new_snippet.strip()}"
+        else:
+            st.session_state.active_transcript = new_snippet.strip()
+
+        full_case_text = st.session_state.active_transcript
+
         # STEP B: Clinical Phonetic Translation, Action Intent & 10-Field Operative Note Prompt
         system_prompt = (
-            "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n\n"
+            "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n"
+            "You are receiving a CONTINUOUS, multi-part surgical dictation that is being updated step-by-step.\n\n"
             "CRITICAL MAPPING DICTIONARY & TRANSLATION RULES:\n"
             "1. Recognize phonetic brand variations and map them to their correct database spelling:\n"
             "   - 'denshium', 'densium', 'dentiom' -> map to 'dentium'\n"
@@ -181,23 +230,23 @@ with col2:
             "   - '3 point 6 10' or '3.6 by 10' -> '3.6/10'\n"
             "   - '4 point 5 12' or '4.5 by 12' -> '4.5/12'\n"
             "   - '4 point 5 10' or '4.5 by 10' -> '4.5/10'\n\n"
-            "INVENTORY INTENT RULES:\n"
-            "- If the dentist confirms the implant was PLACED, inserted, or used -> output 'INVENTORY_DEDUCT: [brand] [width]/[length]'\n"
-            "- If the dentist only asks to CHECK stock or pull/prepare an implant without confirming placement -> output 'INVENTORY_CHECK: [brand] [width]/[length]'\n"
+            "INVENTORY INTENT RULES (Evaluate the ENTIRE combined transcript):\n"
+            "- If the dentist confirms at ANY point in the transcript that the implant was PLACED, inserted, or torqued -> output 'INVENTORY_DEDUCT: [brand] [width]/[length]'\n"
+            "- If the dentist ONLY asked to CHECK stock or pull an implant and has NOT yet confirmed placement -> output 'INVENTORY_CHECK: [brand] [width]/[length]'\n"
             "- If no implant brand/size is mentioned -> output 'INVENTORY_NONE'\n\n"
             "STRICT OUTPUT FORMAT INSTRUCTIONS:\n"
             "Line 1: Strictly one of the three inventory tags above.\n"
-            "Line 2: Output a single-line valid JSON object with these exact 10 keys:\n"
+            "Line 2: Output a single-line valid JSON object combining ALL clinical details dictated so far across all snippets, using these exact 10 keys:\n"
             '{"Site_FDI": "", "Anesthesia": "", "Extraction": "", "Flap": "", "Osteotomy": "", "Implant": "", "Torque_Ncm": "", "Graft": "", "Closure": "", "Follow_up": ""}\n\n'
             "CLINICAL RULES FOR JSON VALUES:\n"
-            "- Never invent missing clinical numbers. If not dictated, output '[Not Dictated - Verify]'.\n"
+            "- Never invent missing clinical numbers. If a step hasn't been dictated yet, output '[Not Dictated - Verify]'.\n"
             "- If standard local anesthesia is mentioned without details, use: 'Local infiltration, lidocaine with epinephrine 1:100,000 (default applied). Volume: [Not Dictated - Verify]'.\n"
             "- Flag discrepancies (e.g., if osteotomy depth is 13 mm but implant is 10 mm, add a verification note)."
         )
 
-        # STEP C: Generate Response via GPT-4o
+        # STEP C: Generate Response via GPT-4o using the FULL combined transcript
         with st.spinner(
-            "Running phonetic normalization, structured extraction & inventory update..."
+            "Merging dictation snippets, updating operative note & syncing inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
@@ -205,7 +254,7 @@ with col2:
                     {"role": "system", "content": system_prompt},
                     {
                         "role": "user",
-                        "content": f"Here is the raw text transcript: {raw_text}",
+                        "content": f"Here is the complete ongoing surgical transcript so far: {full_case_text}",
                     },
                 ],
                 temperature=0.1,
@@ -237,10 +286,10 @@ with col2:
             else:
                 inv_status, inv_alert = (
                     "info",
-                    "No inventory actions were triggered in this dictation.",
+                    "No inventory actions were triggered in this dictation yet.",
                 )
 
-            # STEP E: Parse 10-Field JSON & Append to Spreadsheet (Line 2)
+            # STEP E: Parse 10-Field JSON & Update/Create Row in Spreadsheet (Line 2)
             try:
                 raw_json = (
                     lines_list[1]
@@ -263,22 +312,32 @@ with col2:
                     {"Field": "Follow-up", "Entry": structured_data.get("Follow_up", "")},
                 ]
 
-                # Append case as a new row in the Master Surgical Spreadsheet
                 log_entry = structured_data.copy()
                 log_entry["Date_Time"] = datetime.now().strftime(
                     "%Y-%m-%d %H:%M:%S"
                 )
-                log_entry["Raw_Transcript"] = raw_text
+                log_entry["Raw_Transcript"] = full_case_text
 
-                new_row_df = pd.DataFrame([log_entry])
-                st.session_state.surgical_log_df = pd.concat(
-                    [st.session_state.surgical_log_df, new_row_df],
-                    ignore_index=True,
-                )
+                # If this is the first snippet of the surgery, append a new row; otherwise UPDATE the same row!
+                if st.session_state.active_row_index is None:
+                    new_row_df = pd.DataFrame([log_entry])
+                    st.session_state.surgical_log_df = pd.concat(
+                        [st.session_state.surgical_log_df, new_row_df],
+                        ignore_index=True,
+                    )
+                    st.session_state.active_row_index = (
+                        len(st.session_state.surgical_log_df) - 1
+                    )
+                else:
+                    for col_name, val in log_entry.items():
+                        st.session_state.surgical_log_df.at[
+                            st.session_state.active_row_index, col_name
+                        ] = val
 
-                # Save everything to session state and rerun so left table updates immediately
+                # Increment audio_key to clear the microphone widget for the next snippet
+                st.session_state.audio_key += 1
+
                 st.session_state.latest_result = {
-                    "raw_text": raw_text,
                     "inv_status": inv_status,
                     "inv_alert": inv_alert,
                     "table_df": pd.DataFrame(display_rows),
@@ -289,10 +348,9 @@ with col2:
                 st.error(f"Could not parse structured table: {str(e)}")
                 st.write(ai_output)
 
-    # Render the latest result cleanly (persists across st.rerun)
+    # Render the latest result cleanly
     if st.session_state.latest_result is not None:
         res = st.session_state.latest_result
-        st.info(f"**Raw Transcript Captured:** *{res['raw_text']}*")
 
         st.markdown("### 📦 Database Action Status")
         if res["inv_status"] == "success":
@@ -304,14 +362,14 @@ with col2:
         else:
             st.info(res["inv_alert"])
 
-        st.markdown("### 📋 Structured Operative Note")
+        st.markdown("### 📋 Live Structured Operative Note")
         st.table(res["table_df"])
 
 # 6. Full-Width Master Surgical Log Spreadsheet at the Bottom
 st.markdown("---")
 st.subheader("📑 Master Surgical Operative Log (Live Spreadsheet)")
 st.caption(
-    "Every dictated case automatically appends as a new row below. Ready for DSO clinical audit or Excel export."
+    "Updates live as you add snippets to the active surgery. Click 'Start Next Patient' above when ready to log a new row."
 )
 
 st.dataframe(st.session_state.surgical_log_df, use_container_width=True)
