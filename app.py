@@ -5,14 +5,54 @@ from openai import OpenAI
 import pandas as pd
 import streamlit as st
 
-# 1. Page Configuration
+# 1. Page Configuration & Custom Dark Grey / Royal Blue / Amber Gold Branding
+LOGO_PATH = os.path.join(os.path.dirname(__file__), "logo.png")
+
 st.set_page_config(
-    page_title="Autonomous Clinical Dental & Inventory Agent", layout="wide"
+    page_title="implaNotes | Surgical Scribe & Torque-It™ Inventory Agent",
+    page_icon="🦷",
+    layout="wide",
 )
-st.title("🦷 Autonomous Clinical Dental & Inventory Translation Agent")
+
+if os.path.exists(LOGO_PATH):
+    st.logo(LOGO_PATH)
+
+# Load Google Handwriting Font ('Caveat') for Pen-Ink 'Notes' Styling
 st.markdown(
-    "*Continuous multi-stage chairside dictation with live inventory lookup, automatic deduction & surgical log*"
+    """
+    <link href="https://googleapis.com" rel="stylesheet">
+    """,
+    unsafe_allow_html=True,
 )
+
+# Executive Header Banner
+header_left, header_right = st.columns([4, 1])
+with header_left:
+    st.markdown(
+        """
+        <div style="background-color:#1F2937; padding:20px 25px; border-radius:10px; border-left: 6px solid #2563EB; border-top: 1px solid #374151; border-right: 1px solid #374151; border-bottom: 1px solid #374151; margin-bottom:15px;">
+            <h1 style="color:#F9FAFB; margin:0; font-size:32px; letter-spacing:-0.5px;">
+                🦷 impla<span style="font-family: 'Caveat', cursive; color:#FBBF24; font-size:48px; font-weight:700; margin-left:2px;">Notes</span>
+                <span style="font-size:15px; color:#93C5FD; font-weight:normal; margin-left:10px;">| Powered by Torque-It™ Inventory Sync</span>
+            </h1>
+            <p style="color:#9CA3AF; margin:4px 0 0 0; font-size:15px;">
+                Multi-Stage Chairside Voice Scribe • Phonetic Entity Resolution • Automated Surgical Spreadsheet
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with header_right:
+    st.markdown(
+        """
+        <div style="background-color:#1F2937; padding:15px; border-radius:10px; border:1px solid #374151; text-align:center;">
+            <p style="margin:0; font-size:11px; color:#9CA3AF; font-weight:bold; letter-spacing:1px;">CLINICAL ARCHITECT</p>
+            <p style="margin:4px 0 0 0; font-size:15px; color:#F9FAFB; font-weight:bold;">Dr. Shelika Merchant</p>
+            <p style="margin:3px 0 0 0; font-size:12px; color:#FBBF24; font-weight:600;">25+ Yrs Dental Surgeon • Healthcare AI</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 # 2. Initialize OpenAI Client securely
 client = OpenAI(api_key=st.secrets["API_KEY"])
@@ -46,7 +86,6 @@ if "surgical_log_df" not in st.session_state:
         ]
     )
 
-# Active Case Memory (holds ongoing multi-stage dictation for the current patient)
 if "active_transcript" not in st.session_state:
     st.session_state.active_transcript = ""
 
@@ -62,8 +101,7 @@ if "latest_result" not in st.session_state:
 if "audio_key" not in st.session_state:
     st.session_state.audio_key = 0
 
-
-# 4. Deterministic Inventory Lookup & Deduction against Session State Table
+# 4. Torque-It™ Deterministic Inventory Lookup & Deduction Engine
 def process_live_inventory(implant_name, action_type):
     """Checks or deducts stock levels directly in st.session_state.inventory_df"""
     try:
@@ -88,11 +126,10 @@ def process_live_inventory(implant_name, action_type):
 
             # ACTION 1: DEDUCT STOCK (Implant Placed)
             if action_type == "DEDUCT":
-                # Prevent double-deducting if you add a 3rd voice note (e.g., suturing) after placement
                 if st.session_state.stock_already_deducted:
                     return (
                         "success",
-                        f"✅ STOCK ALREADY DEDUCTED FOR THIS CASE: **{implant_name.title()} ({size_specs}) — {current_stock} fixtures remaining**",
+                        f"✅ TORQUE-IT™ SYNCED: **{implant_name.title()} ({size_specs})** already deducted for this case — **{current_stock} fixtures remaining**",
                     )
 
                 if current_stock > 0:
@@ -103,11 +140,11 @@ def process_live_inventory(implant_name, action_type):
                     if new_stock == 0:
                         return (
                             "warning",
-                            f"📉 DEDUCTED 1x **{implant_name.title()} ({size_specs})** — **0 remaining! REORDER IMMEDIATELY.**",
+                            f"📉 TORQUE-IT™ DEDUCTED 1x **{implant_name.title()} ({size_specs})** — **0 remaining! REORDER IMMEDIATELY.**",
                         )
                     return (
                         "success",
-                        f"📉 DEDUCTED 1x **{implant_name.title()} ({size_specs})** — **{new_stock} fixtures remaining** (was {current_stock})",
+                        f"📉 TORQUE-IT™ DEDUCTED 1x **{implant_name.title()} ({size_specs})** — **{new_stock} fixtures remaining** (was {current_stock})",
                     )
                 else:
                     return (
@@ -136,7 +173,6 @@ def process_live_inventory(implant_name, action_type):
     except Exception as e:
         return "error", f"Database Error: {str(e)}"
 
-
 # 5. Two-Column Product Dashboard Layout
 col1, col2 = st.columns([1, 1])
 
@@ -145,8 +181,7 @@ with col1:
     with header_col1:
         st.subheader("1. Chairside Dictation Input")
     with header_col2:
-        # Button to finish current surgery and reset memory for the next patient
-        if st.button("🆕 Start Next Patient", use_container_width=True):
+        if st.button("🆕 Start Next Patient", type="primary", use_container_width=True):
             st.session_state.active_transcript = ""
             st.session_state.active_row_index = None
             st.session_state.stock_already_deducted = False
@@ -158,7 +193,6 @@ with col1:
         "Pause anytime to check inventory, then record again to **append** placement, grafting, and suturing to the same case."
     )
 
-    # Dynamic key resets the audio widget cleanly after each snippet is added
     audio_value = st.audio_input(
         "🎙️ Record Snippet (Adds to current case)",
         key=f"audio_recorder_{st.session_state.audio_key}",
@@ -166,15 +200,14 @@ with col1:
     text_override = st.text_area(
         "Or type/paste next dictation snippet:",
         height=95,
-        placeholder="Step 1: 'Site 11 immediate implant, standard local, flapless, drilled 4.5 to 13. Check inventory for denshium four five ten.'\nStep 2: 'Placed the Dentium 4.5 by 10 at 35 Ncm, sutured with 4-0 Vicryl, review 1 week.'",
+        placeholder="Step 1: 'Case 3, site 11 immediate implant, standard local, atraumatic extraction of root piece 11 with luxators, flapless, last drill 4.5 to 13 mm. Check inventory for denshium four five ten.'\nStep 2: 'Placed the Dentium 4.5 by 10 at 35 Ncm, sutured with 4-0 Vicryl, review 1 week.'",
     )
 
     run_btn = st.button("➕ Add to Current Case & Execute", type="primary")
 
-    # Show the running combined transcript for the active surgery
     if st.session_state.active_transcript:
         st.markdown("#### 📝 Active Surgery Running Transcript:")
-        st.warning(st.session_state.active_transcript)
+        st.info(st.session_state.active_transcript)
 
     st.markdown("---")
     st.markdown("### 📊 Live Clinic Inventory (Auto-updates on placement)")
@@ -208,7 +241,7 @@ with col2:
             )
             st.stop()
 
-        # APPEND the new snippet to the ongoing case transcript!
+        # APPEND new snippet to ongoing case transcript
         if st.session_state.active_transcript:
             st.session_state.active_transcript += f" {new_snippet.strip()}"
         else:
@@ -216,7 +249,7 @@ with col2:
 
         full_case_text = st.session_state.active_transcript
 
-        # STEP B: Clinical Phonetic Translation, Action Intent & 10-Field Operative Note Prompt
+        # STEP B: Clinical Phonetic Translation, Action Intent & Upgraded 10-Field Clinical Reasoning Prompt
         system_prompt = (
             "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n"
             "You are receiving a CONTINUOUS, multi-part surgical dictation that is being updated step-by-step.\n\n"
@@ -238,15 +271,17 @@ with col2:
             "Line 1: Strictly one of the three inventory tags above.\n"
             "Line 2: Output a single-line valid JSON object combining ALL clinical details dictated so far across all snippets, using these exact 10 keys:\n"
             '{"Site_FDI": "", "Anesthesia": "", "Extraction": "", "Flap": "", "Osteotomy": "", "Implant": "", "Torque_Ncm": "", "Graft": "", "Closure": "", "Follow_up": ""}\n\n'
-            "CLINICAL RULES FOR JSON VALUES:\n"
-            "- Never invent missing clinical numbers. If a step hasn't been dictated yet, output '[Not Dictated - Verify]'.\n"
-            "- If standard local anesthesia is mentioned without details, use: 'Local infiltration, lidocaine with epinephrine 1:100,000 (default applied). Volume: [Not Dictated - Verify]'.\n"
-            "- Flag discrepancies (e.g., if osteotomy depth is 13 mm but implant is 10 mm, add a verification note)."
+            "CLINICAL RULES FOR JSON VALUES (CRITICAL):\n"
+            "- Never invent missing clinical numbers. If a detail is missing, output '[Not Dictated - Verify]' followed by a brief, helpful clinical prompt in parentheses when relevant.\n"
+            "- Anesthesia: If 'standard local' is mentioned without details, output: 'Local infiltration, lidocaine with epinephrine 1:100,000 (default applied). Volume: [Not Dictated - Verify]'.\n"
+            "- Osteotomy: State flap approach, final drill size (add '(confirm it is the diameter)' if ambiguous), and depth. Append 'Preceding drill sequence: [Not Dictated - Verify]' if not stated.\n"
+            "- Implant brand/size: Format as '[Brand] [Width] x [Length] mm'. If only checking stock, append '(Inventory check requested; placement not yet dictated)'. If osteotomy depth exceeds implant length, add a verification note.\n"
+            "- Graft: If immediate implant is placed and grafting is unmentioned, output '[Not Dictated - Verify] (gap/socket grafting not mentioned)'."
         )
 
-        # STEP C: Generate Response via GPT-4o using the FULL combined transcript
+        # STEP C: Generate Response via GPT-4o
         with st.spinner(
-            "Merging dictation snippets, updating operative note & syncing inventory..."
+            "Merging dictation snippets, updating operative note & syncing Torque-It™ inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
@@ -318,7 +353,6 @@ with col2:
                 )
                 log_entry["Raw_Transcript"] = full_case_text
 
-                # If this is the first snippet of the surgery, append a new row; otherwise UPDATE the same row!
                 if st.session_state.active_row_index is None:
                     new_row_df = pd.DataFrame([log_entry])
                     st.session_state.surgical_log_df = pd.concat(
@@ -334,7 +368,6 @@ with col2:
                             st.session_state.active_row_index, col_name
                         ] = val
 
-                # Increment audio_key to clear the microphone widget for the next snippet
                 st.session_state.audio_key += 1
 
                 st.session_state.latest_result = {
@@ -348,11 +381,10 @@ with col2:
                 st.error(f"Could not parse structured table: {str(e)}")
                 st.write(ai_output)
 
-    # Render the latest result cleanly
     if st.session_state.latest_result is not None:
         res = st.session_state.latest_result
 
-        st.markdown("### 📦 Database Action Status")
+        st.markdown("### 📦 Torque-It™ Database Action Status")
         if res["inv_status"] == "success":
             st.success(res["inv_alert"])
         elif res["inv_status"] == "error":
@@ -378,6 +410,6 @@ csv_export = st.session_state.surgical_log_df.to_csv(index=False).encode("utf-8"
 st.download_button(
     label="⬇️ Download Surgical Spreadsheet (CSV)",
     data=csv_export,
-    file_name=f"surgical_operative_log_{datetime.now().strftime('%Y%m%d')}.csv",
+    file_name=f"implaNotes_surgical_log_{datetime.now().strftime('%Y%m%d')}.csv",
     mime="text/csv",
 )
