@@ -1,7 +1,10 @@
 from datetime import datetime
+import difflib
+from io import BytesIO
 import json
 import os
 from openai import OpenAI
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 import streamlit as st
 
@@ -36,7 +39,7 @@ with header_left:
                 <span style="font-size:15px; color:#93C5FD; font-weight:normal; margin-left:10px;">| Powered by Torque-It™ Inventory Sync</span>
             </h1>
             <p style="color:#9CA3AF; margin:4px 0 0 0; font-size:15px;">
-                Multi-Stage Chairside Voice Scribe • Phonetic Entity Resolution • Automated Fixture & Component Sync
+                Multi-Stage Chairside Voice Scribe • Dynamic Clinic Catalog Matching • Closed-Loop Stock Sync
             </p>
         </div>
         """,
@@ -65,8 +68,19 @@ if "inventory_df" not in st.session_state:
     if os.path.exists(INVENTORY_PATH):
         st.session_state.inventory_df = pd.read_csv(INVENTORY_PATH)
     else:
-        st.error(f"🚨 Could not locate file at: '{INVENTORY_PATH}'")
-        st.stop()
+        st.session_state.inventory_df = pd.DataFrame(
+            {
+                "Item_Name": [
+                    "dentium 4.5/10",
+                    "dentium cover screw",
+                    "dentium healing abutment",
+                    "straumann 4.1/10",
+                    "straumann cover screw",
+                    "straumann healing abutment",
+                ],
+                "Stock_Count": [5, 10, 8, 6, 9, 8],
+            }
+        )
 
 if "surgical_log_df" not in st.session_state:
     st.session_state.surgical_log_df = pd.DataFrame(
@@ -102,49 +116,69 @@ if "latest_result" not in st.session_state:
 if "audio_key" not in st.session_state:
     st.session_state.audio_key = 0
 
-# 4. Torque-It™ Multi-Item Inventory Lookup & Deduction Engine
+if "editor_key" not in st.session_state:
+    st.session_state.editor_key = 0
+
+# 4. Torque-It™ Multi-Item Inventory Lookup & Deduction Engine (with Fuzzy Matching)
 def process_single_item(item_name, action_type):
-    """Checks or deducts a single inventory item (implant, cover screw, or healing abutment)"""
+    """Checks or deducts a single inventory item against the live custom table"""
     try:
         df = st.session_state.inventory_df
+        if df.empty or len(df.columns) < 2:
+            return "warning", "⚠️ Your inventory table is empty. Add items on the left first."
+
         item_col = df.columns[0]
         stock_col = df.columns[1]
 
         cleaned_items = df[item_col].map(lambda x: str(x).strip().lower())
         search_target = str(item_name).strip().lower()
 
+        # Layer 1: Exact string match
         match_indices = df.index[cleaned_items == search_target].tolist()
+
+        # Layer 2: Fuzzy string fallback (catches formatting variations like '4.3x10' vs '4.3/10')
+        if not match_indices:
+            valid_items = [x for x in cleaned_items.tolist() if x and x != "nan"]
+            close_matches = difflib.get_close_matches(
+                search_target, valid_items, n=1, cutoff=0.80
+            )
+            if close_matches:
+                match_indices = df.index[cleaned_items == close_matches[0]].tolist()
 
         if match_indices:
             idx = match_indices[0]
-            current_stock = int(df.at[idx, stock_col])
+            matched_catalog_name = str(df.at[idx, item_col]).strip()
+            canonical_key = matched_catalog_name.lower()
+            raw_stock = df.at[idx, stock_col]
+            current_stock = int(float(raw_stock)) if pd.notna(raw_stock) else 0
 
             # ACTION 1: DEDUCT STOCK
             if action_type == "DEDUCT":
-                if search_target in st.session_state.deducted_items:
+                if canonical_key in st.session_state.deducted_items:
                     return (
                         "success",
-                        f"✅ TORQUE-IT™ SYNCED: **{item_name.title()}** already deducted for this case — **{current_stock} units remaining**",
+                        f"✅ TORQUE-IT™ SYNCED: **{matched_catalog_name.title()}** already deducted for this case — **{current_stock} units remaining**",
                     )
 
                 if current_stock > 0:
                     new_stock = current_stock - 1
                     st.session_state.inventory_df.at[idx, stock_col] = new_stock
-                    st.session_state.deducted_items.add(search_target)
+                    st.session_state.deducted_items.add(canonical_key)
+                    st.session_state.editor_key += 1
 
                     if new_stock == 0:
                         return (
                             "warning",
-                            f"📉 TORQUE-IT™ DEDUCTED 1x **{item_name.title()}** — **0 remaining! REORDER IMMEDIATELY.**",
+                            f"📉 TORQUE-IT™ DEDUCTED 1x **{matched_catalog_name.title()}** — **0 remaining! REORDER IMMEDIATELY.**",
                         )
                     return (
                         "success",
-                        f"📉 TORQUE-IT™ DEDUCTED 1x **{item_name.title()}** — **{new_stock} units remaining** (was {current_stock})",
+                        f"📉 TORQUE-IT™ DEDUCTED 1x **{matched_catalog_name.title()}** — **{new_stock} units remaining** (was {current_stock})",
                     )
                 else:
                     return (
                         "error",
-                        f"🚨 CANNOT DEDUCT: **{item_name.title()}** is already at **0 stock**! Verify physical package.",
+                        f"🚨 CANNOT DEDUCT: **{matched_catalog_name.title()}** is already at **0 stock**! Verify physical package.",
                     )
 
             # ACTION 2: CHECK STOCK ONLY
@@ -152,21 +186,79 @@ def process_single_item(item_name, action_type):
                 if current_stock > 0:
                     return (
                         "success",
-                        f"✅ STOCK CHECK: **{item_name.title()} — {current_stock} units available**",
+                        f"✅ STOCK CHECK: **{matched_catalog_name.title()} — {current_stock} units available**",
                     )
                 else:
                     return (
                         "error",
-                        f"🚨 ALERT: **{item_name.title()} — Stock is completely DEPLETED (0)**",
+                        f"🚨 ALERT: **{matched_catalog_name.title()} — Stock is completely DEPLETED (0)**",
                     )
         else:
+            available_list = [x for x in cleaned_items.unique() if x and x != "nan"]
             return (
                 "warning",
-                f"❌ NOT MATCHED: '{search_target}' not found in catalog. Available items: {list(cleaned_items.unique())}",
+                f"❌ NOT MATCHED: '{search_target}' is not in your custom catalog. Items currently in table: {available_list}",
             )
 
     except Exception as e:
         return "error", f"Database Error: {str(e)}"
+
+# Helper: Generate Clean, Readable, Wrapped Excel Workbook (.xlsx)
+def create_styled_excel(df):
+    """Formats the surgical log into a spacious, presentation-ready Excel spreadsheet"""
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Surgical_Operative_Log")
+        worksheet = writer.sheets["Surgical_Operative_Log"]
+
+        header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True, size=11)
+        zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+        thin_border_side = Side(border_style="thin", color="CBD5E1")
+        cell_border = Border(
+            left=thin_border_side,
+            right=thin_border_side,
+            top=thin_border_side,
+            bottom=thin_border_side,
+        )
+
+        custom_widths = {
+            "A": 20,  # Date_Time
+            "B": 18,  # Site_FDI
+            "C": 36,  # Anesthesia
+            "D": 32,  # Extraction
+            "E": 24,  # Flap
+            "F": 42,  # Osteotomy
+            "G": 34,  # Implant
+            "H": 32,  # Prosthetic_Component
+            "I": 18,  # Torque_Ncm
+            "J": 32,  # Graft
+            "K": 28,  # Closure
+            "L": 24,  # Follow_up
+            "M": 48,  # Raw_Transcript
+        }
+
+        for col_letter, width in custom_widths.items():
+            worksheet.column_dimensions[col_letter].width = width
+
+        worksheet.row_dimensions[1].height = 28
+        for cell in worksheet[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            cell.border = cell_border
+
+        for row_idx in range(2, worksheet.max_row + 1):
+            worksheet.row_dimensions[row_idx].height = 55
+            for cell in worksheet[row_idx]:
+                cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+                cell.border = cell_border
+                if row_idx % 2 == 1:
+                    cell.fill = zebra_fill
+
+        worksheet.freeze_panes = "A2"
+
+    return output.getvalue()
 
 # 5. Two-Column Product Dashboard Layout
 col1, col2 = st.columns([1, 1])
@@ -194,8 +286,8 @@ with col1:
     )
     text_override = st.text_area(
         "Or type/paste next dictation snippet:",
-        height=95,
-        placeholder="Step 1: 'Site 21 immediate implant, standard local, atraumatic extraction, flapless, drilled 4.8 to 10 mm. Check inventory for strawman four point eight ten.'\nStep 2: 'Placed Straumann 4.8 by 10 at 35 Ncm, placed healing abutment, sutured 4-0 Vicryl.'",
+        height=90,
+        placeholder="Step 1: 'Site 21 immediate implant, standard local, flapless, drilled 4.3 to 10 mm. Check inventory for Nobel 4.3 by 10.'\nStep 2: 'Placed Nobel 4.3 by 10 at 35 Ncm, placed healing abutment, sutured 4-0 Vicryl.'",
     )
 
     run_btn = st.button("➕ Add to Current Case & Execute", type="primary")
@@ -205,12 +297,44 @@ with col1:
         st.info(st.session_state.active_transcript)
 
     st.markdown("---")
-    st.markdown("### 📊 Live Clinic Inventory (Fixtures, Cover Screws & Healing Abutments)")
+    inv_head1, inv_head2 = st.columns([2, 1])
+    with inv_head1:
+        st.markdown("### 📊 Live Custom Clinic Inventory")
+    with inv_head2:
+        if st.button("🧹 Clear Table (Start Blank)", use_container_width=True):
+            st.session_state.inventory_df = pd.DataFrame(
+                {"Item_Name": [""], "Stock_Count": [0]}
+            )
+            st.session_state.editor_key += 1
+            st.rerun()
+
+    st.caption(
+        "Double-click any cell to type your own clinic's brands/sizes (e.g., *nobel 4.3/10*, *osstem 4.5/10*, *neodent cover screw*), click **+** at bottom to add rows, or upload a CSV below."
+    )
+
+    uploaded_csv = st.file_uploader(
+        "Or upload your clinic's inventory CSV (Columns: Item_Name, Stock_Count)",
+        type=["csv"],
+        label_visibility="collapsed",
+    )
+    if uploaded_csv is not None:
+        try:
+            custom_df = pd.read_csv(uploaded_csv)
+            if len(custom_df.columns) >= 2:
+                st.session_state.inventory_df = custom_df.iloc[:, :2]
+                st.session_state.inventory_df.columns = ["Item_Name", "Stock_Count"]
+                st.session_state.editor_key += 1
+                st.success("✅ Custom clinic inventory loaded!")
+            else:
+                st.error("CSV must have at least 2 columns: Item_Name and Stock_Count.")
+        except Exception as e:
+            st.error(f"Error reading CSV: {str(e)}")
+
     edited_df = st.data_editor(
         st.session_state.inventory_df,
         use_container_width=True,
         num_rows="dynamic",
-        key="inventory_editor",
+        key=f"inventory_editor_{st.session_state.editor_key}",
     )
     st.session_state.inventory_df = edited_df
 
@@ -244,26 +368,30 @@ with col2:
 
         full_case_text = st.session_state.active_transcript
 
-        # STEP B: Clinical Phonetic Translation & Native JSON Schema Prompt
+        live_catalog_items = [
+            str(x).strip().lower()
+            for x in st.session_state.inventory_df.iloc[:, 0].dropna().tolist()
+            if str(x).strip() != ""
+        ]
+
+        # STEP B: Dynamic Catalog Matching & Native JSON Schema Prompt
         system_prompt = (
             "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n"
             "You are receiving a CONTINUOUS, multi-part surgical dictation that is being updated step-by-step.\n\n"
-            "CRITICAL MAPPING DICTIONARY & TRANSLATION RULES:\n"
-            "1. Recognize phonetic brand variations and map them to their correct lowercase database spelling:\n"
-            "   - 'denshium', 'densium', 'dentiom' -> 'dentium'\n"
-            "   - 'aden', 'aidin', 'eddin' -> 'adin'\n"
-            "   - 'biohorizon', 'bio horizons', 'biomorizon' -> 'biohorizon'\n"
-            "   - 'strauman', 'strawman', 'strowman', 'straumann' -> 'straumann'\n\n"
-            "2. Standardize item names to match the clinic inventory catalog:\n"
-            "   - Implant fixtures: '[brand] [width]/[length]' (e.g., 'dentium 4.5/10', 'dentium 4/10', 'adin 3.6/10', 'straumann 3.3/10', 'straumann 4.1/10', 'straumann 4.8/10')\n"
-            "   - Cover screws: ALWAYS format strictly as '[brand] cover screw' (e.g., 'dentium cover screw', 'straumann cover screw')\n"
-            "   - Healing abutments / healing caps: ALWAYS format strictly as '[brand] healing abutment' WITHOUT any diameter or height numbers (e.g., 'dentium healing abutment', 'straumann healing abutment')\n"
+            f"LIVE CLINIC INVENTORY CATALOG (DYNAMIC):\n{live_catalog_items}\n\n"
+            "CRITICAL MAPPING & DYNAMIC CATALOG MATCHING RULES:\n"
+            "1. Map spoken implant brands and phonetic speech-to-text variations to the exact brand spelling used in the LIVE CLINIC INVENTORY CATALOG above:\n"
+            "   - Common phonetic examples: 'denshium'/'densium' -> 'dentium'; 'aden'/'aidin' -> 'adin'; 'biohorizon'/'biomorizon' -> 'biohorizon'; 'strauman'/'strawman'/'strowman' -> 'straumann'; 'austem'/'ostem' -> 'osstem'; 'no bell'/'nobel' -> 'nobel'; 'neo dent' -> 'neodent'; 'mega gen' -> 'megagen'.\n"
+            "2. Match items directly to the exact string format present in the LIVE CLINIC INVENTORY CATALOG above:\n"
+            "   - If the catalog contains a matching item (e.g., 'nobel 4.3/10', 'osstem 4.5/10', 'neodent cover screw', 'osstem healing abutment'), output that EXACT string from the catalog.\n"
+            "   - If the dentist dictates an item that is NOT in the catalog, still output its clean standardized form ('[brand] [width]/[length]', '[brand] cover screw', or '[brand] healing abutment') so the system can flag that it is not in stock.\n"
+            "   - Healing abutments / healing caps: ALWAYS format without diameter/height numbers ('[brand] healing abutment').\n"
             "   - If a cover screw or healing abutment is mentioned without repeating the brand, infer the brand from the implant used in the same surgery.\n\n"
             "OUTPUT JSON STRUCTURE (RETURN VALID JSON ONLY):\n"
             "Return a single JSON object with exactly two top-level keys: 'inventory_actions' and 'operative_note'.\n"
             "{\n"
             '  "inventory_actions": [\n'
-            '    {"action": "DEDUCT" or "CHECK", "item": "standardized item name"}\n'
+            '    {"action": "DEDUCT" or "CHECK", "item": "exact catalog item name"}\n'
             "  ],\n"
             '  "operative_note": {\n'
             '    "Site_FDI": "",\n'
@@ -294,7 +422,7 @@ with col2:
 
         # STEP C: Generate Response via GPT-4o with Native JSON Object Mode
         with st.spinner(
-            "Merging dictation snippets, updating operative note & syncing Torque-It™ inventory..."
+            "Merging dictation snippets, matching custom catalog & syncing Torque-It™ inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
@@ -339,7 +467,6 @@ with col2:
                                     else:
                                         has_implant_deduction = True
 
-                # Clinical Safety Alert: Implant deducted, but no cover screw or healing abutment deducted!
                 if has_implant_deduction and not has_component_deduction:
                     inventory_alerts.append(
                         (
@@ -422,10 +549,11 @@ st.caption(
 
 st.dataframe(st.session_state.surgical_log_df, use_container_width=True)
 
-csv_export = st.session_state.surgical_log_df.to_csv(index=False).encode("utf-8")
+excel_export = create_styled_excel(st.session_state.surgical_log_df)
 st.download_button(
-    label="⬇️ Download Surgical Spreadsheet (CSV)",
-    data=csv_export,
-    file_name=f"implaNotes_surgical_log_{datetime.now().strftime('%Y%m%d')}.csv",
-    mime="text/csv",
+    label="⬇️ Download Formatted Surgical Report (.xlsx)",
+    data=excel_export,
+    file_name=f"implaNotes_Surgical_Report_{datetime.now().strftime('%Y%m%d')}.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    type="primary",
 )
