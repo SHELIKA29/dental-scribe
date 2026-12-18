@@ -39,7 +39,7 @@ with header_left:
                 <span style="font-size:15px; color:#93C5FD; font-weight:normal; margin-left:10px;">| Powered by Torque-It™ Inventory Sync</span>
             </h1>
             <p style="color:#9CA3AF; margin:4px 0 0 0; font-size:15px;">
-                Multi-Stage Chairside Voice Scribe • Dynamic Clinic Catalog Matching • Closed-Loop Stock Sync
+                Multi-Implant Chairside Voice Scribe • Dynamic Clinic Catalog Matching • Closed-Loop Stock Sync
             </p>
         </div>
         """,
@@ -86,6 +86,8 @@ if "surgical_log_df" not in st.session_state:
     st.session_state.surgical_log_df = pd.DataFrame(
         columns=[
             "Date_Time",
+            "Patient_Case",
+            "Implant_No",
             "Site_FDI",
             "Anesthesia",
             "Extraction",
@@ -101,14 +103,19 @@ if "surgical_log_df" not in st.session_state:
         ]
     )
 
+if "patient_counter" not in st.session_state:
+    st.session_state.patient_counter = 1
+
 if "active_transcript" not in st.session_state:
     st.session_state.active_transcript = ""
 
-if "active_row_index" not in st.session_state:
-    st.session_state.active_row_index = None
+# Maps site key (e.g., "46", "21") -> row index in surgical_log_df for the current patient
+if "active_site_rows" not in st.session_state:
+    st.session_state.active_site_rows = {}
 
-if "deducted_items" not in st.session_state:
-    st.session_state.deducted_items = set()
+# Tracks (site_key, canonical_item_name) pairs already deducted for this patient
+if "deducted_site_items" not in st.session_state:
+    st.session_state.deducted_site_items = set()
 
 if "latest_result" not in st.session_state:
     st.session_state.latest_result = None
@@ -119,9 +126,9 @@ if "audio_key" not in st.session_state:
 if "editor_key" not in st.session_state:
     st.session_state.editor_key = 0
 
-# 4. Torque-It™ Multi-Item Inventory Lookup & Deduction Engine (with Fuzzy Matching)
-def process_single_item(item_name, action_type):
-    """Checks or deducts a single inventory item against the live custom table"""
+# 4. Torque-It™ Site-Aware Multi-Item Inventory Lookup & Deduction Engine
+def process_single_item(item_name, action_type, site_label="General"):
+    """Checks or deducts a single inventory item per implant site against the live custom table"""
     try:
         df = st.session_state.inventory_df
         if df.empty or len(df.columns) < 2:
@@ -136,7 +143,7 @@ def process_single_item(item_name, action_type):
         # Layer 1: Exact string match
         match_indices = df.index[cleaned_items == search_target].tolist()
 
-        # Layer 2: Fuzzy string fallback (catches formatting variations like '4.3x10' vs '4.3/10')
+        # Layer 2: Fuzzy string fallback
         if not match_indices:
             valid_items = [x for x in cleaned_items.tolist() if x and x != "nan"]
             close_matches = difflib.get_close_matches(
@@ -149,36 +156,38 @@ def process_single_item(item_name, action_type):
             idx = match_indices[0]
             matched_catalog_name = str(df.at[idx, item_col]).strip()
             canonical_key = matched_catalog_name.lower()
+            deduction_tuple = (str(site_label).strip().lower(), canonical_key)
+
             raw_stock = df.at[idx, stock_col]
             current_stock = int(float(raw_stock)) if pd.notna(raw_stock) else 0
 
             # ACTION 1: DEDUCT STOCK
             if action_type == "DEDUCT":
-                if canonical_key in st.session_state.deducted_items:
+                if deduction_tuple in st.session_state.deducted_site_items:
                     return (
                         "success",
-                        f"✅ TORQUE-IT™ SYNCED: **{matched_catalog_name.title()}** already deducted for this case — **{current_stock} units remaining**",
+                        f"✅ [Site {site_label}] TORQUE-IT™ SYNCED: **{matched_catalog_name.title()}** already deducted — **{current_stock} units remaining**",
                     )
 
                 if current_stock > 0:
                     new_stock = current_stock - 1
                     st.session_state.inventory_df.at[idx, stock_col] = new_stock
-                    st.session_state.deducted_items.add(canonical_key)
+                    st.session_state.deducted_site_items.add(deduction_tuple)
                     st.session_state.editor_key += 1
 
                     if new_stock == 0:
                         return (
                             "warning",
-                            f"📉 TORQUE-IT™ DEDUCTED 1x **{matched_catalog_name.title()}** — **0 remaining! REORDER IMMEDIATELY.**",
+                            f"📉 [Site {site_label}] DEDUCTED 1x **{matched_catalog_name.title()}** — **0 remaining! REORDER IMMEDIATELY.**",
                         )
                     return (
                         "success",
-                        f"📉 TORQUE-IT™ DEDUCTED 1x **{matched_catalog_name.title()}** — **{new_stock} units remaining** (was {current_stock})",
+                        f"📉 [Site {site_label}] DEDUCTED 1x **{matched_catalog_name.title()}** — **{new_stock} units remaining** (was {current_stock})",
                     )
                 else:
                     return (
                         "error",
-                        f"🚨 CANNOT DEDUCT: **{matched_catalog_name.title()}** is already at **0 stock**! Verify physical package.",
+                        f"🚨 [Site {site_label}] CANNOT DEDUCT: **{matched_catalog_name.title()}** is already at **0 stock**! Verify physical package.",
                     )
 
             # ACTION 2: CHECK STOCK ONLY
@@ -186,18 +195,18 @@ def process_single_item(item_name, action_type):
                 if current_stock > 0:
                     return (
                         "success",
-                        f"✅ STOCK CHECK: **{matched_catalog_name.title()} — {current_stock} units available**",
+                        f"✅ [Site {site_label}] STOCK CHECK: **{matched_catalog_name.title()} — {current_stock} units available**",
                     )
                 else:
                     return (
                         "error",
-                        f"🚨 ALERT: **{matched_catalog_name.title()} — Stock is completely DEPLETED (0)**",
+                        f"🚨 [Site {site_label}] ALERT: **{matched_catalog_name.title()} — Stock is completely DEPLETED (0)**",
                     )
         else:
             available_list = [x for x in cleaned_items.unique() if x and x != "nan"]
             return (
                 "warning",
-                f"❌ NOT MATCHED: '{search_target}' is not in your custom catalog. Items currently in table: {available_list}",
+                f"❌ [Site {site_label}] NOT MATCHED: '{search_target}' is not in your custom catalog. Items in table: {available_list}",
             )
 
     except Exception as e:
@@ -224,18 +233,20 @@ def create_styled_excel(df):
 
         custom_widths = {
             "A": 20,  # Date_Time
-            "B": 18,  # Site_FDI
-            "C": 36,  # Anesthesia
-            "D": 32,  # Extraction
-            "E": 24,  # Flap
-            "F": 42,  # Osteotomy
-            "G": 34,  # Implant
-            "H": 32,  # Prosthetic_Component
-            "I": 18,  # Torque_Ncm
-            "J": 32,  # Graft
-            "K": 28,  # Closure
-            "L": 24,  # Follow_up
-            "M": 48,  # Raw_Transcript
+            "B": 14,  # Patient_Case
+            "C": 14,  # Implant_No
+            "D": 18,  # Site_FDI
+            "E": 34,  # Anesthesia
+            "F": 30,  # Extraction
+            "G": 22,  # Flap
+            "H": 40,  # Osteotomy
+            "I": 32,  # Implant
+            "J": 30,  # Prosthetic_Component
+            "K": 16,  # Torque_Ncm
+            "L": 30,  # Graft
+            "M": 26,  # Closure
+            "N": 22,  # Follow_up
+            "O": 48,  # Raw_Transcript
         }
 
         for col_letter, width in custom_widths.items():
@@ -266,34 +277,35 @@ col1, col2 = st.columns([1, 1])
 with col1:
     header_col1, header_col2 = st.columns([2, 1])
     with header_col1:
-        st.subheader("1. Chairside Dictation Input")
+        st.subheader(f"1. Chairside Dictation (Patient #{st.session_state.patient_counter})")
     with header_col2:
         if st.button("🆕 Start Next Patient", type="primary", use_container_width=True):
+            st.session_state.patient_counter += 1
             st.session_state.active_transcript = ""
-            st.session_state.active_row_index = None
-            st.session_state.deducted_items = set()
+            st.session_state.active_site_rows = {}
+            st.session_state.deducted_site_items = set()
             st.session_state.latest_result = None
             st.session_state.audio_key += 1
             st.rerun()
 
     st.caption(
-        "Pause anytime to check stock, then resume dictating **implant placement + cover screw or healing abutment** to auto-deduct both."
+        "Dictate one or multiple implant sites for the same patient (e.g., *Site 46* then *Site 21*). Each site gets its own row (`Implant 1`, `Implant 2`)."
     )
 
     audio_value = st.audio_input(
-        "🎙️ Record Snippet (Adds to current case)",
+        "🎙️ Record Snippet (Adds to current patient)",
         key=f"audio_recorder_{st.session_state.audio_key}",
     )
     text_override = st.text_area(
         "Or type/paste next dictation snippet:",
         height=90,
-        placeholder="Step 1: 'Site 21 immediate implant, standard local, flapless, drilled 4.3 to 10 mm. Check inventory for Nobel 4.3 by 10.'\nStep 2: 'Placed Nobel 4.3 by 10 at 35 Ncm, placed healing abutment, sutured 4-0 Vicryl.'",
+        placeholder="Snippet 1: 'Site 46, standard local, flapless, drilled 4.5 to 10 mm, placed Dentium 4.5 by 10 at 35 Ncm with healing abutment.'\nSnippet 2: 'Now moving to site 21, immediate implant, placed Straumann 4.1 by 10 at 30 Ncm with cover screw, sutured 4-0 Vicryl.'",
     )
 
-    run_btn = st.button("➕ Add to Current Case & Execute", type="primary")
+    run_btn = st.button("➕ Add to Current Patient & Execute", type="primary")
 
     if st.session_state.active_transcript:
-        st.markdown("#### 📝 Active Surgery Running Transcript:")
+        st.markdown("#### 📝 Active Patient Running Transcript:")
         st.info(st.session_state.active_transcript)
 
     st.markdown("---")
@@ -309,7 +321,7 @@ with col1:
             st.rerun()
 
     st.caption(
-        "Double-click any cell to type your own clinic's brands/sizes (e.g., *nobel 4.3/10*, *osstem 4.5/10*, *neodent cover screw*), click **+** at bottom to add rows, or upload a CSV below."
+        "Double-click any cell to type your clinic's brands/sizes, click **+** at bottom to add rows, or upload a CSV below."
     )
 
     uploaded_csv = st.file_uploader(
@@ -360,7 +372,7 @@ with col2:
             )
             st.stop()
 
-        # APPEND new snippet to ongoing case transcript
+        # APPEND new snippet to ongoing patient transcript
         if st.session_state.active_transcript:
             st.session_state.active_transcript += f" {new_snippet.strip()}"
         else:
@@ -374,55 +386,60 @@ with col2:
             if str(x).strip() != ""
         ]
 
-        # STEP B: Dynamic Catalog Matching & Native JSON Schema Prompt
+        # STEP B: Multi-Implant Site-Splitting & Dynamic Catalog Prompt
         system_prompt = (
             "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n"
-            "You are receiving a CONTINUOUS, multi-part surgical dictation that is being updated step-by-step.\n\n"
+            "You are receiving a CONTINUOUS, multi-part surgical dictation for a SINGLE PATIENT who may receive ONE OR MULTIPLE IMPLANTS at different tooth sites (e.g., Site 46 and Site 21).\n\n"
             f"LIVE CLINIC INVENTORY CATALOG (DYNAMIC):\n{live_catalog_items}\n\n"
+            "MULTI-IMPLANT SEPARATION RULES:\n"
+            "- Separate each distinct tooth/implant site into its own object inside the 'implant_sites' array, in the order dictated.\n"
+            "- If general details (like Anesthesia or Follow_up) apply to the whole appointment, apply them appropriately to each site unless site-specific anesthesia was stated.\n"
+            "- If only one implant site is mentioned, return a 1-element 'implant_sites' array.\n\n"
             "CRITICAL MAPPING & DYNAMIC CATALOG MATCHING RULES:\n"
-            "1. Map spoken implant brands and phonetic speech-to-text variations to the exact brand spelling used in the LIVE CLINIC INVENTORY CATALOG above:\n"
-            "   - Common phonetic examples: 'denshium'/'densium' -> 'dentium'; 'aden'/'aidin' -> 'adin'; 'biohorizon'/'biomorizon' -> 'biohorizon'; 'strauman'/'strawman'/'strowman' -> 'straumann'; 'austem'/'ostem' -> 'osstem'; 'no bell'/'nobel' -> 'nobel'; 'neo dent' -> 'neodent'; 'mega gen' -> 'megagen'.\n"
-            "2. Match items directly to the exact string format present in the LIVE CLINIC INVENTORY CATALOG above:\n"
-            "   - If the catalog contains a matching item (e.g., 'nobel 4.3/10', 'osstem 4.5/10', 'neodent cover screw', 'osstem healing abutment'), output that EXACT string from the catalog.\n"
-            "   - If the dentist dictates an item that is NOT in the catalog, still output its clean standardized form ('[brand] [width]/[length]', '[brand] cover screw', or '[brand] healing abutment') so the system can flag that it is not in stock.\n"
+            "1. Map spoken implant brands and phonetic variations to the exact brand spelling in the LIVE CLINIC INVENTORY CATALOG above:\n"
+            "   - 'denshium'/'densium' -> 'dentium'; 'aden'/'aidin' -> 'adin'; 'biohorizon'/'biomorizon' -> 'biohorizon'; 'strauman'/'strawman'/'strowman' -> 'straumann'; 'austem'/'ostem' -> 'osstem'; 'no bell'/'nobel' -> 'nobel'; 'neo dent' -> 'neodent'.\n"
+            "2. Match items directly to the exact string format in the LIVE CLINIC INVENTORY CATALOG above (e.g., 'dentium 4.5/10', 'straumann 4.1/10', 'dentium cover screw', 'straumann healing abutment').\n"
             "   - Healing abutments / healing caps: ALWAYS format without diameter/height numbers ('[brand] healing abutment').\n"
-            "   - If a cover screw or healing abutment is mentioned without repeating the brand, infer the brand from the implant used in the same surgery.\n\n"
+            "   - Infer the brand of a cover screw or healing abutment from the implant placed at that same site.\n\n"
             "OUTPUT JSON STRUCTURE (RETURN VALID JSON ONLY):\n"
-            "Return a single JSON object with exactly two top-level keys: 'inventory_actions' and 'operative_note'.\n"
             "{\n"
-            '  "inventory_actions": [\n'
-            '    {"action": "DEDUCT" or "CHECK", "item": "exact catalog item name"}\n'
-            "  ],\n"
-            '  "operative_note": {\n'
-            '    "Site_FDI": "",\n'
-            '    "Anesthesia": "",\n'
-            '    "Extraction": "",\n'
-            '    "Flap": "",\n'
-            '    "Osteotomy": "",\n'
-            '    "Implant": "",\n'
-            '    "Prosthetic_Component": "",\n'
-            '    "Torque_Ncm": "",\n'
-            '    "Graft": "",\n'
-            '    "Closure": "",\n'
-            '    "Follow_up": ""\n'
-            "  }\n"
+            '  "implant_sites": [\n'
+            "    {\n"
+            '      "site_number": "46",\n'
+            '      "inventory_actions": [\n'
+            '        {"action": "DEDUCT" or "CHECK", "item": "exact catalog item name"}\n'
+            "      ],\n"
+            '      "operative_note": {\n'
+            '        "Site_FDI": "",\n'
+            '        "Anesthesia": "",\n'
+            '        "Extraction": "",\n'
+            '        "Flap": "",\n'
+            '        "Osteotomy": "",\n'
+            '        "Implant": "",\n'
+            '        "Prosthetic_Component": "",\n'
+            '        "Torque_Ncm": "",\n'
+            '        "Graft": "",\n'
+            '        "Closure": "",\n'
+            '        "Follow_up": ""\n'
+            "      }\n"
+            "    }\n"
+            "  ]\n"
             "}\n\n"
-            "INVENTORY INTENT RULES:\n"
-            "- Use 'DEDUCT' if the item (implant, cover screw, or healing abutment) was PLACED, inserted, torqued, or seated.\n"
-            "- PROSTHETIC COMPONENT MUTUAL EXCLUSIVITY: Per single implant, ONLY ONE closure component (either cover screw OR healing abutment) can be deducted—never both. If the surgeon switches from a cover screw to a healing abutment (or vice versa) during the same surgery, output ONLY the final component placed.\n"
-            "- Use 'CHECK' if the dentist only asked to check stock or pull the item without confirming placement.\n"
-            "- Use an empty list [] for 'inventory_actions' if no inventory items are mentioned.\n\n"
+            "INVENTORY INTENT RULES (PER SITE):\n"
+            "- Use 'DEDUCT' if the item was PLACED, inserted, torqued, or seated at that site.\n"
+            "- PROSTHETIC COMPONENT MUTUAL EXCLUSIVITY: Per single implant site, ONLY ONE closure component (either cover screw OR healing abutment) can be deducted—never both. If switched mid-surgery, output ONLY the final component left in place.\n"
+            "- Use 'CHECK' if only checking stock without confirming placement.\n\n"
             "CLINICAL RULES FOR 'operative_note' VALUES (CRITICAL):\n"
-            "- Never invent missing clinical numbers. If a detail is missing, output '[Not Dictated - Verify]' followed by a brief clinical prompt in parentheses when relevant.\n"
+            "- Never invent missing clinical numbers. If missing, output '[Not Dictated - Verify]' followed by a brief clinical prompt in parentheses when relevant.\n"
             "- Anesthesia: If 'standard local' is mentioned without details, output: 'Local infiltration, lidocaine with epinephrine 1:100,000 (default applied). Volume: [Not Dictated - Verify]'.\n"
-            "- Osteotomy: State flap approach, final drill size (add '(confirm it is the diameter)' if ambiguous), and depth. Append 'Preceding drill sequence: [Not Dictated - Verify]' if not stated.\n"
-            "- Implant: Format as '[Brand] [Width] x [Length] mm'. If only checking stock, append '(Inventory check requested; placement not yet dictated)'. If osteotomy depth exceeds implant length, add a verification note.\n"
-            "- Prosthetic_Component: State whether Cover Screw or Healing Abutment was placed (never both for a single implant). If an implant was placed but neither cover screw nor healing abutment was dictated, output '[Not Dictated - Verify] (confirm cover screw vs. healing abutment)'."
+            "- Osteotomy: State flap approach, final drill size, and depth. Append 'Preceding drill sequence: [Not Dictated - Verify]' if not stated.\n"
+            "- Implant: Format as '[Brand] [Width] x [Length] mm'. Append '(Inventory check requested; placement not yet dictated)' if placement is unconfirmed.\n"
+            "- Prosthetic_Component: State whether Cover Screw or Healing Abutment was placed. If implant placed without closure component dictated, output '[Not Dictated - Verify] (confirm cover screw vs. healing abutment)'."
         )
 
         # STEP C: Generate Response via GPT-4o with Native JSON Object Mode
         with st.spinner(
-            "Merging dictation snippets, matching custom catalog & syncing Torque-It™ inventory..."
+            "Parsing implant sites, updating operative records & syncing Torque-It™ inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
@@ -431,7 +448,7 @@ with col2:
                     {"role": "system", "content": system_prompt},
                     {
                         "role": "user",
-                        "content": f"Here is the complete ongoing surgical transcript so far: {full_case_text}",
+                        "content": f"Here is the complete ongoing surgical transcript for this patient: {full_case_text}",
                     },
                 ],
                 temperature=0.1,
@@ -441,25 +458,29 @@ with col2:
 
             try:
                 parsed_response = json.loads(ai_output)
-                inv_actions = parsed_response.get("inventory_actions", [])
-                structured_data = parsed_response.get("operative_note", {})
+                sites_list = parsed_response.get("implant_sites", [])
 
-                # STEP D: Autonomous Multi-Item Inventory Check or Deduction
                 inventory_alerts = []
-                has_implant_deduction = False
-                has_component_deduction = False
+                rendered_site_tables = []
 
-                if not inv_actions:
-                    inventory_alerts.append(
-                        ("info", "No inventory actions were triggered in this dictation yet.")
-                    )
-                else:
+                for idx_site, site_obj in enumerate(sites_list, start=1):
+                    site_num = str(site_obj.get("site_number", f"Site_{idx_site}")).strip()
+                    site_key = site_num.lower()
+                    inv_actions = site_obj.get("inventory_actions", [])
+                    structured_data = site_obj.get("operative_note", {})
+
+                    # STEP D: Site-Specific Inventory Deduction
+                    has_implant_deduction = False
+                    has_component_deduction = False
+
                     for entry in inv_actions:
                         if isinstance(entry, dict):
                             act = str(entry.get("action", "CHECK")).upper()
                             itm = str(entry.get("item", "")).strip().lower()
                             if itm:
-                                status, msg = process_single_item(itm, act)
+                                status, msg = process_single_item(
+                                    itm, act, site_label=site_num
+                                )
                                 inventory_alerts.append((status, msg))
                                 if act == "DEDUCT":
                                     if "cover screw" in itm or "healing" in itm:
@@ -467,55 +488,64 @@ with col2:
                                     else:
                                         has_implant_deduction = True
 
-                if has_implant_deduction and not has_component_deduction:
-                    inventory_alerts.append(
-                        (
-                            "warning",
-                            "⚠️ **Clinical Omission Alert:** Implant placement logged, but **no Cover Screw or Healing Abutment** was deducted — dictate closure component to sync stock.",
+                    if has_implant_deduction and not has_component_deduction:
+                        inventory_alerts.append(
+                            (
+                                "warning",
+                                f"⚠️ **[Site {site_num}] Clinical Omission Alert:** Implant placement logged, but **no Cover Screw or Healing Abutment** was deducted.",
+                            )
                         )
+
+                    # STEP E: Build Display Table & Update/Create Dedicated Row in Spreadsheet
+                    implant_label = f"Implant {idx_site}"
+                    display_rows = [
+                        {"Field": "Implant # / Site (FDI)", "Entry": f"{implant_label} — {structured_data.get('Site_FDI', site_num)}"},
+                        {"Field": "Anesthesia", "Entry": structured_data.get("Anesthesia", "")},
+                        {"Field": "Extraction", "Entry": structured_data.get("Extraction", "")},
+                        {"Field": "Flap", "Entry": structured_data.get("Flap", "")},
+                        {"Field": "Osteotomy", "Entry": structured_data.get("Osteotomy", "")},
+                        {"Field": "Implant brand/size", "Entry": structured_data.get("Implant", "")},
+                        {"Field": "Cover screw / Healing abutment", "Entry": structured_data.get("Prosthetic_Component", "")},
+                        {"Field": "Torque (Ncm)", "Entry": structured_data.get("Torque_Ncm", "")},
+                        {"Field": "Graft", "Entry": structured_data.get("Graft", "")},
+                        {"Field": "Closure", "Entry": structured_data.get("Closure", "")},
+                        {"Field": "Follow-up", "Entry": structured_data.get("Follow_up", "")},
+                    ]
+                    rendered_site_tables.append(
+                        (f"{implant_label} (Site {site_num})", pd.DataFrame(display_rows))
                     )
 
-                # STEP E: Render 11-Field Table & Update/Create Row in Spreadsheet
-                display_rows = [
-                    {"Field": "Site (FDI)", "Entry": structured_data.get("Site_FDI", "")},
-                    {"Field": "Anesthesia", "Entry": structured_data.get("Anesthesia", "")},
-                    {"Field": "Extraction", "Entry": structured_data.get("Extraction", "")},
-                    {"Field": "Flap", "Entry": structured_data.get("Flap", "")},
-                    {"Field": "Osteotomy", "Entry": structured_data.get("Osteotomy", "")},
-                    {"Field": "Implant brand/size", "Entry": structured_data.get("Implant", "")},
-                    {"Field": "Cover screw / Healing abutment", "Entry": structured_data.get("Prosthetic_Component", "")},
-                    {"Field": "Torque (Ncm)", "Entry": structured_data.get("Torque_Ncm", "")},
-                    {"Field": "Graft", "Entry": structured_data.get("Graft", "")},
-                    {"Field": "Closure", "Entry": structured_data.get("Closure", "")},
-                    {"Field": "Follow-up", "Entry": structured_data.get("Follow_up", "")},
-                ]
+                    log_entry = structured_data.copy()
+                    log_entry["Date_Time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    log_entry["Patient_Case"] = f"Patient #{st.session_state.patient_counter}"
+                    log_entry["Implant_No"] = implant_label
+                    log_entry["Raw_Transcript"] = full_case_text
 
-                log_entry = structured_data.copy()
-                log_entry["Date_Time"] = datetime.now().strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                )
-                log_entry["Raw_Transcript"] = full_case_text
+                    # Check if this site already has a row for the current patient; if not, create a new row!
+                    if site_key not in st.session_state.active_site_rows:
+                        new_row_df = pd.DataFrame([log_entry])
+                        st.session_state.surgical_log_df = pd.concat(
+                            [st.session_state.surgical_log_df, new_row_df],
+                            ignore_index=True,
+                        )
+                        st.session_state.active_site_rows[site_key] = (
+                            len(st.session_state.surgical_log_df) - 1
+                        )
+                    else:
+                        row_idx = st.session_state.active_site_rows[site_key]
+                        for col_name, val in log_entry.items():
+                            st.session_state.surgical_log_df.at[row_idx, col_name] = val
 
-                if st.session_state.active_row_index is None:
-                    new_row_df = pd.DataFrame([log_entry])
-                    st.session_state.surgical_log_df = pd.concat(
-                        [st.session_state.surgical_log_df, new_row_df],
-                        ignore_index=True,
+                if not inventory_alerts:
+                    inventory_alerts.append(
+                        ("info", "No inventory actions were triggered in this dictation yet.")
                     )
-                    st.session_state.active_row_index = (
-                        len(st.session_state.surgical_log_df) - 1
-                    )
-                else:
-                    for col_name, val in log_entry.items():
-                        st.session_state.surgical_log_df.at[
-                            st.session_state.active_row_index, col_name
-                        ] = val
 
                 st.session_state.audio_key += 1
 
                 st.session_state.latest_result = {
                     "inventory_alerts": inventory_alerts,
-                    "table_df": pd.DataFrame(display_rows),
+                    "rendered_site_tables": rendered_site_tables,
                 }
                 st.rerun()
 
@@ -537,14 +567,16 @@ with col2:
             else:
                 st.info(msg)
 
-        st.markdown("### 📋 Live Structured Operative Note")
-        st.table(res["table_df"])
+        st.markdown("### 📋 Live Structured Operative Notes")
+        for site_heading, df_table in res["rendered_site_tables"]:
+            st.markdown(f"#### 🦷 {site_heading}")
+            st.table(df_table)
 
 # 6. Full-Width Master Surgical Log Spreadsheet at the Bottom
 st.markdown("---")
 st.subheader("📑 Master Surgical Operative Log (Live Spreadsheet)")
 st.caption(
-    "Updates live as you add snippets to the active surgery. Click 'Start Next Patient' above when ready to log a new row."
+    "Multi-implant surgeries automatically create separate rows (`Implant 1`, `Implant 2`) under the same `Patient_Case`. Click 'Start Next Patient' when ready for a new patient."
 )
 
 st.dataframe(st.session_state.surgical_log_df, use_container_width=True)
