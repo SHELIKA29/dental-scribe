@@ -93,7 +93,6 @@ if "active_transcript" not in st.session_state:
 if "active_row_index" not in st.session_state:
     st.session_state.active_row_index = None
 
-# Tracks specific items already deducted in the active surgery
 if "deducted_items" not in st.session_state:
     st.session_state.deducted_items = set()
 
@@ -196,7 +195,7 @@ with col1:
     text_override = st.text_area(
         "Or type/paste next dictation snippet:",
         height=95,
-        placeholder="Step 1: 'Site 11 immediate implant, standard local, flapless, drilled 4.1 to 10 mm. Check inventory for strawman four point one ten.'\nStep 2: 'Placed Straumann 4.1 by 10 at 35 Ncm, placed healing abutment, sutured 4-0 Vicryl.'",
+        placeholder="Step 1: 'Site 21 immediate implant, standard local, atraumatic extraction, flapless, drilled 4.8 to 10 mm. Check inventory for strawman four point eight ten.'\nStep 2: 'Placed Straumann 4.8 by 10 at 35 Ncm, placed healing abutment, sutured 4-0 Vicryl.'",
     )
 
     run_btn = st.button("➕ Add to Current Case & Execute", type="primary")
@@ -245,7 +244,7 @@ with col2:
 
         full_case_text = st.session_state.active_transcript
 
-        # STEP B: Clinical Phonetic Translation, Multi-Item Intent & 11-Field Operative Note Prompt
+        # STEP B: Clinical Phonetic Translation & Native JSON Schema Prompt
         system_prompt = (
             "You are an intelligent clinical dental informatics translation agent operating inside a surgery office.\n"
             "You are receiving a CONTINUOUS, multi-part surgical dictation that is being updated step-by-step.\n\n"
@@ -260,30 +259,46 @@ with col2:
             "   - Cover screws: ALWAYS format strictly as '[brand] cover screw' (e.g., 'dentium cover screw', 'straumann cover screw')\n"
             "   - Healing abutments / healing caps: ALWAYS format strictly as '[brand] healing abutment' WITHOUT any diameter or height numbers (e.g., 'dentium healing abutment', 'straumann healing abutment')\n"
             "   - If a cover screw or healing abutment is mentioned without repeating the brand, infer the brand from the implant used in the same surgery.\n\n"
-            "MULTI-ITEM INVENTORY INTENT RULES (Evaluate the ENTIRE combined transcript):\n"
-            "Line 1 MUST be a valid JSON list of all inventory items mentioned so far, formatted as:\n"
-            '[{"action": "DEDUCT" or "CHECK", "item": "standardized item name"}]\n'
+            "OUTPUT JSON STRUCTURE (RETURN VALID JSON ONLY):\n"
+            "Return a single JSON object with exactly two top-level keys: 'inventory_actions' and 'operative_note'.\n"
+            "{\n"
+            '  "inventory_actions": [\n'
+            '    {"action": "DEDUCT" or "CHECK", "item": "standardized item name"}\n'
+            "  ],\n"
+            '  "operative_note": {\n'
+            '    "Site_FDI": "",\n'
+            '    "Anesthesia": "",\n'
+            '    "Extraction": "",\n'
+            '    "Flap": "",\n'
+            '    "Osteotomy": "",\n'
+            '    "Implant": "",\n'
+            '    "Prosthetic_Component": "",\n'
+            '    "Torque_Ncm": "",\n'
+            '    "Graft": "",\n'
+            '    "Closure": "",\n'
+            '    "Follow_up": ""\n'
+            "  }\n"
+            "}\n\n"
+            "INVENTORY INTENT RULES:\n"
             "- Use 'DEDUCT' if the item (implant, cover screw, or healing abutment) was PLACED, inserted, torqued, or seated.\n"
+            "- PROSTHETIC COMPONENT MUTUAL EXCLUSIVITY: Per single implant, ONLY ONE closure component (either cover screw OR healing abutment) can be deducted—never both. If the surgeon switches from a cover screw to a healing abutment (or vice versa) during the same surgery, output ONLY the final component placed.\n"
             "- Use 'CHECK' if the dentist only asked to check stock or pull the item without confirming placement.\n"
-            "- Output '[]' if no inventory items are mentioned.\n\n"
-            "STRICT OUTPUT FORMAT INSTRUCTIONS:\n"
-            "Line 1: Single-line JSON array of inventory actions.\n"
-            "Line 2: Single-line valid JSON object combining ALL clinical details dictated so far across all snippets, using these exact 11 keys:\n"
-            '{"Site_FDI": "", "Anesthesia": "", "Extraction": "", "Flap": "", "Osteotomy": "", "Implant": "", "Prosthetic_Component": "", "Torque_Ncm": "", "Graft": "", "Closure": "", "Follow_up": ""}\n\n'
-            "CLINICAL RULES FOR JSON VALUES (CRITICAL):\n"
+            "- Use an empty list [] for 'inventory_actions' if no inventory items are mentioned.\n\n"
+            "CLINICAL RULES FOR 'operative_note' VALUES (CRITICAL):\n"
             "- Never invent missing clinical numbers. If a detail is missing, output '[Not Dictated - Verify]' followed by a brief clinical prompt in parentheses when relevant.\n"
             "- Anesthesia: If 'standard local' is mentioned without details, output: 'Local infiltration, lidocaine with epinephrine 1:100,000 (default applied). Volume: [Not Dictated - Verify]'.\n"
             "- Osteotomy: State flap approach, final drill size (add '(confirm it is the diameter)' if ambiguous), and depth. Append 'Preceding drill sequence: [Not Dictated - Verify]' if not stated.\n"
             "- Implant: Format as '[Brand] [Width] x [Length] mm'. If only checking stock, append '(Inventory check requested; placement not yet dictated)'. If osteotomy depth exceeds implant length, add a verification note.\n"
-            "- Prosthetic_Component: State whether Cover Screw or Healing Abutment was placed (include any dimensions if dictated). If an implant was placed but neither cover screw nor healing abutment was dictated, output '[Not Dictated - Verify] (confirm cover screw vs. healing abutment)'."
+            "- Prosthetic_Component: State whether Cover Screw or Healing Abutment was placed (never both for a single implant). If an implant was placed but neither cover screw nor healing abutment was dictated, output '[Not Dictated - Verify] (confirm cover screw vs. healing abutment)'."
         )
 
-        # STEP C: Generate Response via GPT-4o
+        # STEP C: Generate Response via GPT-4o with Native JSON Object Mode
         with st.spinner(
             "Merging dictation snippets, updating operative note & syncing Torque-It™ inventory..."
         ):
             gpt_response = client.chat.completions.create(
                 model="gpt-4o",
+                response_format={"type": "json_object"},
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {
@@ -295,25 +310,16 @@ with col2:
             )
 
             ai_output = gpt_response.choices[0].message.content
-            lines_list = [
-                line.strip()
-                for line in ai_output.split("\n")
-                if line.strip() != ""
-            ]
-
-            # STEP D: Autonomous Multi-Item Inventory Check or Deduction (Line 1)
-            inventory_alerts = []
-            has_implant_deduction = False
-            has_component_deduction = False
 
             try:
-                raw_inv_json = (
-                    lines_list[0]
-                    .replace("```json", "")
-                    .replace("```", "")
-                    .strip()
-                )
-                inv_actions = json.loads(raw_inv_json)
+                parsed_response = json.loads(ai_output)
+                inv_actions = parsed_response.get("inventory_actions", [])
+                structured_data = parsed_response.get("operative_note", {})
+
+                # STEP D: Autonomous Multi-Item Inventory Check or Deduction
+                inventory_alerts = []
+                has_implant_deduction = False
+                has_component_deduction = False
 
                 if not inv_actions:
                     inventory_alerts.append(
@@ -321,16 +327,17 @@ with col2:
                     )
                 else:
                     for entry in inv_actions:
-                        act = str(entry.get("action", "CHECK")).upper()
-                        itm = str(entry.get("item", "")).strip().lower()
-                        if itm:
-                            status, msg = process_single_item(itm, act)
-                            inventory_alerts.append((status, msg))
-                            if act == "DEDUCT":
-                                if "cover screw" in itm or "healing" in itm:
-                                    has_component_deduction = True
-                                else:
-                                    has_implant_deduction = True
+                        if isinstance(entry, dict):
+                            act = str(entry.get("action", "CHECK")).upper()
+                            itm = str(entry.get("item", "")).strip().lower()
+                            if itm:
+                                status, msg = process_single_item(itm, act)
+                                inventory_alerts.append((status, msg))
+                                if act == "DEDUCT":
+                                    if "cover screw" in itm or "healing" in itm:
+                                        has_component_deduction = True
+                                    else:
+                                        has_implant_deduction = True
 
                 # Clinical Safety Alert: Implant deducted, but no cover screw or healing abutment deducted!
                 if has_implant_deduction and not has_component_deduction:
@@ -341,21 +348,7 @@ with col2:
                         )
                     )
 
-            except Exception as e:
-                inventory_alerts.append(
-                    ("error", f"Inventory parsing error: {str(e)}")
-                )
-
-            # STEP E: Parse 11-Field JSON & Update/Create Row in Spreadsheet (Line 2)
-            try:
-                raw_json = (
-                    lines_list[1]
-                    .replace("```json", "")
-                    .replace("```", "")
-                    .strip()
-                )
-                structured_data = json.loads(raw_json)
-
+                # STEP E: Render 11-Field Table & Update/Create Row in Spreadsheet
                 display_rows = [
                     {"Field": "Site (FDI)", "Entry": structured_data.get("Site_FDI", "")},
                     {"Field": "Anesthesia", "Entry": structured_data.get("Anesthesia", "")},
